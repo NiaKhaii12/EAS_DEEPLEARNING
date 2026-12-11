@@ -30,3 +30,17 @@ for f in FILES:
 raw = pd.concat(raw_list, ignore_index=True)
 print('\nKode missing di header:', KODE)
 raw.head()
+
+df = raw.rename(columns={'RECORD': 'record', 'YEAR': 'tahun', 'MONTH': 'bulan', 'DAY': 'hari',
+                         'HOUR': 'jam', 'PM2.5': 'pm25', 'PM10': 'pm10', 'OBC': 'obc'})
+for c in ['tahun', 'bulan', 'hari', 'jam']:
+    df[c] = pd.to_numeric(df[c], errors='coerce').astype('Int64')
+for c in ['pm25', 'pm10', 'obc']:
+    df[c] = pd.to_numeric(df[c], errors='coerce')
+
+kode_map = {'pm25': KODE[4], 'pm10': KODE[5], 'obc': KODE[6]}
+for c, k in kode_map.items():
+    n = (df[c] >= k).sum()
+    df.loc[df[c] >= k, c] = np.nan
+    print(f'{c}: {n} nilai kode missing ({k}) → NaN')
+df.info()
