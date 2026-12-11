@@ -139,3 +139,52 @@ fig, ax = plt.subplots(1, 2, figsize=(12, 3.5))
 ax[0].hist(df.pm25.dropna(), bins=60); ax[0].set_title('Distribusi PM2.5'); ax[0].set_xlabel('µg/m³')
 ax[1].hist(np.log1p(df.pm25.dropna()), bins=60); ax[1].set_title('Distribusi log(1+PM2.5)')
 plt.tight_layout(); plt.show()
+
+LAT, LON = -6.35909, 106.67382
+PARAMS = 'T2M,RH2M,WS10M,WD10M,PRECTOTCORR'
+
+def ambil_power(tahun):
+    url = ('https://power.larc.nasa.gov/api/temporal/hourly/point'
+           f'?parameters={PARAMS}&community=RE&longitude={LON}&latitude={LAT}'
+           f'&start={tahun}0101&end={tahun}1231&format=JSON&time-standard=UTC')
+    for coba in range(3):
+        try:
+            with urllib.request.urlopen(url, timeout=180) as r:
+                p = json.load(r)['properties']['parameter']
+            out = pd.DataFrame(p)
+            out.index = pd.to_datetime(out.index, format='%Y%m%d%H', utc=True)
+            return out
+        except Exception as e:
+            print(f'{tahun}: gagal ({e}), coba lagi...'); time.sleep(5)
+    raise RuntimeError(f'Gagal mengambil {tahun}')
+
+tahun_data = range(df.index.min().year, df.index.max().year + 1)
+met = pd.concat([ambil_power(t) for t in tahun_data]).sort_index().replace(-999.0, np.nan)
+met.to_csv('nasa_power_serpong_hourly_utc.csv')
+print(met.shape); print('Missing meteorologi:'); print(met.isna().sum())
+
+rad = np.deg2rad(met['WD10M'])
+met['u'] = -met['WS10M'] * np.sin(rad)
+met['v'] = -met['WS10M'] * np.cos(rad)
+agg = met.resample('3h', label='right', closed='right').agg(
+    {'T2M': 'mean', 'RH2M': 'mean', 'WS10M': 'mean', 'u': 'mean', 'v': 'mean', 'PRECTOTCORR': 'sum'})
+data = df.join(agg, how='left')
+print(data[['T2M', 'RH2M', 'WS10M', 'PRECTOTCORR']].describe().round(2))
+
+# EDA meteorologi vs PM2.5
+kol = ['pm25', 'obc', 'T2M', 'RH2M', 'WS10M', 'u', 'v', 'PRECTOTCORR']
+plt.figure(figsize=(7, 5.5))
+sns.heatmap(data[kol].corr(method='spearman'), annot=True, fmt='.2f', cmap='coolwarm', center=0)
+plt.title('Korelasi Spearman'); plt.show()
+
+fig, ax = plt.subplots(1, 4, figsize=(16, 3.3))
+for a, c in zip(ax, ['T2M', 'RH2M', 'WS10M', 'PRECTOTCORR']):
+    a.scatter(data[c], data.pm25, s=2, alpha=0.2); a.set_xlabel(c); a.set_ylabel('PM2.5')
+plt.tight_layout(); plt.show()
+
+# PM2.5 menurut arah angin asal (8 sektor)
+arah = (np.rad2deg(np.arctan2(-data.u, -data.v)) + 360) % 360
+sektor = pd.cut((arah + 22.5) % 360, bins=np.arange(0, 361, 45), labels=['U', 'TL', 'T', 'TG', 'S', 'BD', 'B', 'BL'])
+print('Rata-rata PM2.5 per arah angin asal:'); print(data.pm25.groupby(sektor).agg(['mean', 'count']).round(1))
+
+
