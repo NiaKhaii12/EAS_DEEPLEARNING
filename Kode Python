@@ -59,3 +59,32 @@ df['waktu_wib'] = df.index.tz_convert('Asia/Jakarta')
 df = df[['waktu_wib', 'pm25', 'pm10', 'obc']]
 print('Rentang:', df.index.min(), '→', df.index.max())
 df.head()
+
+miss = df[['pm25', 'pm10', 'obc']].isna()
+print('Persentase missing per variabel:'); print((100 * miss.mean()).round(1))
+print('\nPersentase missing per tahun:')
+print((100 * miss.groupby(df.index.year).mean()).round(1))
+
+# Heatmap ketersediaan PM2.5 per bulan
+avail = df['pm25'].notna().groupby([df.index.year, df.index.month]).mean().unstack()
+plt.figure(figsize=(10, 3.2))
+sns.heatmap(avail, annot=True, fmt='.0%', cmap='RdYlGn', vmin=0, vmax=1, cbar=False)
+plt.title('Ketersediaan data PM2.5 per bulan'); plt.xlabel('Bulan'); plt.ylabel('Tahun'); plt.show()
+
+def daftar_celah(s):
+    m = s.isna(); g = (m != m.shift()).cumsum()
+    r = (pd.DataFrame({'m': m, 'g': g, 't': s.index}).loc[m]
+         .groupby('g').agg(mulai=('t', 'first'), selesai=('t', 'last'), langkah=('t', 'size')))
+    r['jam'] = r['langkah'] * 3; r['hari'] = (r['jam'] / 24).round(1)
+    return r.reset_index(drop=True)
+
+celah = daftar_celah(df['pm25'])
+print('Jumlah celah PM2.5:', len(celah))
+print(celah['langkah'].describe().round(1))
+print('\nCelah ≤2 langkah (≤6 jam):', (celah.langkah <= 2).sum(),
+      '| celah >8 langkah (>1 hari):', (celah.langkah > 8).sum())
+print('\n10 celah terpanjang:'); display(celah.sort_values('langkah', ascending=False).head(10))
+
+plt.figure(figsize=(8, 3))
+plt.hist(np.log10(celah['jam']), bins=25)
+plt.xlabel('log10(panjang celah, jam)'); plt.ylabel('frekuensi'); plt.title('Distribusi panjang celah PM2.5'); plt.show()
