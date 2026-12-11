@@ -102,3 +102,12 @@ fig, ax = plt.subplots(1, 2, figsize=(12, 3.5))
 sns.boxplot(x=df.index.year, y=df.pm25, ax=ax[0]); ax[0].set_title('PM2.5 per tahun'); ax[0].set_xlabel('')
 sns.boxplot(x=df.index.month, y=df.pm25, ax=ax[1]); ax[1].set_title('PM2.5 per bulan'); ax[1].set_xlabel('bulan')
 plt.tight_layout(); plt.show()
+
+
+print(df[['pm25', 'pm10', 'obc']].describe().round(2))
+print('\nSkewness PM2.5:', round(df.pm25.skew(), 2), '| Kurtosis:', round(df.pm25.kurt(), 2))
+
+fig, ax = plt.subplots(1, 2, figsize=(12, 3.5))
+ax[0].hist(df.pm25.dropna(), bins=60); ax[0].set_title('Distribusi PM2.5'); ax[0].set_xlabel('µg/m³')
+ax[1].hist(np.log1p(df.pm25.dropna()), bins=60); ax[1].set_title('Distribusi log(1+PM2.5)')
+plt.tight_layout(); plt.show()
