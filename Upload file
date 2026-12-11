@@ -1,0 +1,4 @@
+# Upload SEMUA file mentah NIES: Serpong_PM_2019...txt s.d. Serpong_PM_2024...txt
+# (opsional) sekaligus file SO2 NIES Serpong (.txt, format NASA Ames)
+from google.colab import files
+up = files.upload() 
