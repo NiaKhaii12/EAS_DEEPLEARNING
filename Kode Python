@@ -404,3 +404,201 @@ for a, k in zip(ax, ['GRU', 'LSTM']):
     a.set_xlabel('Aktual'); a.set_ylabel('Prediksi'); a.set_title(k)
 plt.tight_layout(); plt.show()
 
+NF = len(kol(F_UTAMA)); LB = D['lookback']
+REG = lambda: regularizers.l2(CFG['l2']) if CFG['l2'] else None
+U, DR = CFG['unit'], CFG['dropout']
+
+def kompilasi(m):
+    m.compile(optimizer=keras.optimizers.Adam(1e-3), loss=keras.losses.Huber()); return m
+
+def cnn_gru():
+    inp = layers.Input(shape=(LB, NF))
+    x = layers.Conv1D(32, 3, padding='causal', activation='relu', kernel_regularizer=REG())(inp)
+    x = layers.GRU(U, kernel_regularizer=REG())(x)
+    x = layers.Dropout(DR)(x)
+    return kompilasi(keras.Model(inp, layers.Dense(1)(x)))
+
+def gru_attention():
+    inp = layers.Input(shape=(LB, NF))
+    h = layers.GRU(U, return_sequences=True, kernel_regularizer=REG())(inp)      # (batch, LB, U)
+    skor = layers.Dense(1, activation='tanh')(h)                                  # (batch, LB, 1)
+    bobot = layers.Softmax(axis=1)(skor)                                          # bobot tiap langkah waktu
+    konteks = layers.Lambda(lambda z: tf.reduce_sum(z, axis=1))(layers.Multiply()([h, bobot]))
+    x = layers.Dropout(DR)(konteks)
+    return kompilasi(keras.Model(inp, layers.Dense(1)(x)))
+
+def stacked_gru():
+    inp = layers.Input(shape=(LB, NF))
+    x = layers.GRU(U, return_sequences=True, kernel_regularizer=REG())(inp)
+    x = layers.Dropout(DR)(x)
+    x = layers.GRU(U // 2, kernel_regularizer=REG())(x)
+    x = layers.Dropout(DR)(x)
+    return kompilasi(keras.Model(inp, layers.Dense(1)(x)))
+
+def gru_lstm():
+    inp = layers.Input(shape=(LB, NF))
+    x = layers.GRU(U, return_sequences=True, kernel_regularizer=REG())(inp)
+    x = layers.Dropout(DR)(x)
+    x = layers.LSTM(U // 2, kernel_regularizer=REG())(x)
+    x = layers.Dropout(DR)(x)
+    return kompilasi(keras.Model(inp, layers.Dense(1)(x)))
+
+HIBRIDA = {'CNN-GRU': cnn_gru, 'GRU-Attention': gru_attention, 'Stacked GRU': stacked_gru, 'GRU-LSTM': gru_lstm}
+
+def latih_arsitektur(builder, seed):
+    set_seed(seed); c = kol(F_UTAMA)
+    yt = D['sy'].transform(D['y'].reshape(-1, 1)).ravel()
+    if TARGET == 'delta':
+        yt = D['sd'].transform((D['y'] - D['last']).reshape(-1, 1)).ravel()
+    inv = (lambda p, k: D['sd'].inverse_transform(p).ravel() + D['last'][i[k]]) if TARGET == 'delta' \
+          else (lambda p, k: D['sy'].inverse_transform(p).ravel())
+    m = builder()
+    es = keras.callbacks.EarlyStopping(monitor='val_loss', patience=10, restore_best_weights=True)
+    h = m.fit(D['X'][i['train']][:, :, c], yt[i['train']],
+              validation_data=(D['X'][i['val']][:, :, c], yt[i['val']]),
+              epochs=150, batch_size=64, callbacks=[es], verbose=0)
+    return (inv(m.predict(D['X'][i['val']][:, :, c], verbose=0), 'val'),
+            inv(m.predict(D['X'][i['test']][:, :, c], verbose=0), 'test'), h, m.count_params())
+
+print('Contoh arsitektur GRU-Attention:'); gru_attention().summary()
+
+# Ensemble deep learning: rata-rata sederhana semua model DL (tanpa tuning bobot)
+DL_MODEL = ['GRU', 'LSTM'] + list(HIBRIDA)
+PV['Ensemble DL'] = np.mean([PV[k] for k in DL_MODEL], 0)
+P['Ensemble DL']  = np.mean([P[k] for k in DL_MODEL], 0)
+
+# Prediksi validasi untuk baseline (agar bisa diperingkat di validasi)
+PV['Persistence'] = D['last'][i['val']]
+PV.pop('GRU tanpa meteorologi', None); PV.pop('GRU tanpa SO2', None)
+
+tabel = []
+for k in P:
+    r = evaluasi(k, y_test, P[k]); r['RMSE_val'] = rmse(y_val, PV[k]) if k in PV else np.nan
+    r['parameter'] = n_param.get(k, np.nan); tabel.append(r)
+tabel = (pd.DataFrame(tabel).set_index('model')[['RMSE_val', 'MAE', 'RMSE', 'R2', 'parameter']]
+         .sort_values('RMSE_val').round(3))
+print('=== Semua model, diurutkan berdasarkan RMSE VALIDASI (DL = rata-rata 3 seed) ===')
+display(tabel); tabel.to_csv('hasil_semua_model.csv')
+
+ring = pd.DataFrame(hasil_dl).groupby('model')[['MAE', 'RMSE', 'R2']].agg(['mean', 'std']).round(3)
+print('=== Variasi antar-seed ==='); display(ring)
+
+# Uji Diebold-Mariano: setiap model dibandingkan dengan GRU
+uji2 = []
+for k in P:
+    if k == 'GRU': continue
+    dm, p = dm_test(y_test, P[k], P['GRU'])
+    uji2.append({'model': k, 'vs': 'GRU', 'DM': dm, 'p': p, 'lebih baik dari GRU?':
+                 'ya, signifikan' if (dm < 0 and p < 0.05) else ('lebih buruk, signifikan' if (dm > 0 and p < 0.05) else 'setara')})
+uji2 = pd.DataFrame(uji2); display(uji2); uji2.to_csv('uji_dm_vs_gru.csv', index=False)
+
+tinggi = y_test > 55.4
+lonjak2 = pd.DataFrame([{'model': k, 'MAE': mean_absolute_error(y_test[tinggi], v[tinggi]),
+                         'RMSE': rmse(y_test[tinggi], v[tinggi]),
+                         'bias': float(np.mean(v[tinggi] - y_test[tinggi]))} for k, v in P.items()]).round(3)
+print(f'Saat PM2.5 > 55,4 µg/m³ ({tinggi.sum()} sampel):'); display(lonjak2.sort_values('MAE'))
+
+# Grafik untuk presentasi
+urut = tabel.sort_values('RMSE')
+warna = ['#2E7D32' if k.startswith('Ensemble') else ('#1565C0' if k != 'Persistence' else '#9E9E9E')
+         for k in urut.index]
+fig, ax = plt.subplots(1, 2, figsize=(14, 4.5))
+ax[0].barh(urut.index, urut['RMSE'], color=warna); ax[0].invert_yaxis()
+ax[0].set_xlabel('RMSE data uji (µg/m³) — lebih kecil lebih baik'); ax[0].set_title('Perbandingan RMSE')
+for y_, v in enumerate(urut['RMSE']): ax[0].text(v + 0.05, y_, f'{v:.2f}', va='center', fontsize=8)
+ax[0].set_xlim(urut['RMSE'].min() - 1, urut['RMSE'].max() + 1)
+ax[1].barh(urut.index, urut['R2'], color=warna); ax[1].invert_yaxis()
+ax[1].set_xlabel('R² data uji — lebih besar lebih baik'); ax[1].set_title('Perbandingan R²')
+for y_, v in enumerate(urut['R2']): ax[1].text(v + 0.002, y_, f'{v:.3f}', va='center', fontsize=8)
+ax[1].set_xlim(max(0, urut['R2'].min() - 0.05), urut['R2'].max() + 0.03)
+plt.tight_layout(); plt.savefig('perbandingan_model.png', dpi=200, bbox_inches='tight'); plt.show()
+
+terbaik_dl = tabel.drop(['Persistence'], errors='ignore').index[0]
+print('Model deep learning terbaik menurut RMSE validasi:', terbaik_dl)
+tt = D['t'][i['test']]; n = 112
+plt.figure(figsize=(14, 4))
+plt.plot(putus_celah(tt[:n], y_test[:n]), 'k-', lw=2, label='Aktual')
+for k in dict.fromkeys(['GRU', terbaik_dl, 'Ensemble DL']):
+    if k in P: plt.plot(putus_celah(tt[:n], P[k][:n]), label=k)
+plt.ylabel('PM2.5 (µg/m³)'); plt.title('Aktual vs prediksi — 14 hari pertama data uji 2024'); plt.legend()
+plt.savefig('aktual_vs_prediksi.png', dpi=200, bbox_inches='tight'); plt.show()
+
+from scipy.optimize import nnls
+
+def cnn_gru_cfg(filters, kernel, unit):
+    def builder():
+        inp = layers.Input(shape=(LB, NF))
+        x = layers.Conv1D(filters, kernel, padding='causal', activation='relu', kernel_regularizer=REG())(inp)
+        x = layers.GRU(unit, kernel_regularizer=REG())(x)
+        x = layers.Dropout(DR)(x)
+        return kompilasi(keras.Model(inp, layers.Dense(1)(x)))
+    return builder
+
+# 1) Tuning CNN-GRU di VALIDASI (seed 42)
+log_cnn = []
+for f_, k_, u_ in product([32, 64], [2, 3, 5], [32, 64]):
+    pv, _, h, _ = latih_arsitektur(cnn_gru_cfg(f_, k_, u_), 42)
+    r = rmse(y_val, pv)
+    log_cnn.append({'filters': f_, 'kernel': k_, 'unit': u_, 'RMSE_val': r, 'epoch': len(h.history['loss'])})
+    print(log_cnn[-1])
+log_cnn = pd.DataFrame(log_cnn).sort_values('RMSE_val'); display(log_cnn.head())
+log_cnn.to_csv('log_tuning_cnn_gru.csv', index=False)
+best = log_cnn.iloc[0]
+CNN_BEST = cnn_gru_cfg(int(best.filters), int(best.kernel), int(best.unit))
+print('CNN-GRU terpilih:', dict(best[['filters', 'kernel', 'unit']].astype(int)))
+
+# 2) Deep ensemble: CNN-GRU (tuned) + 2 model DL terbaik lain menurut RMSE validasi (dari bagian L)
+BUILDER = {'GRU': lambda: bangun('GRU', LB, NF, **CFG), 'LSTM': lambda: bangun('LSTM', LB, NF, **CFG), **HIBRIDA}
+kandidat = sorted([k for k in BUILDER if k != 'CNN-GRU' and k in PV], key=lambda k: rmse(y_val, PV[k]))[:2]
+POOL = {'CNN-GRU (tuned)': CNN_BEST, **{k: BUILDER[k] for k in kandidat}}
+print('Anggota ensemble:', list(POOL))
+
+SEEDS5 = [42, 7, 2024, 11, 99]
+PV5, PT5 = {}, {}
+for nama, builder in POOL.items():
+    pv_s, pt_s = [], []
+    for s in SEEDS5:
+        pv, pt, h, _ = latih_arsitektur(builder, s)
+        pv_s.append(pv); pt_s.append(pt)
+        print(f'{nama:16s} seed={s:<5d} RMSE val={rmse(y_val, pv):.3f}')
+    PV5[nama], PT5[nama] = np.mean(pv_s, 0), np.mean(pt_s, 0)
+    print(f'  → {nama}: RMSE val rata-rata 5 seed = {rmse(y_val, PV5[nama]):.3f}')
+
+# 3) Bobot ensemble: NNLS vs rata-rata biasa, dipilih di VALIDASI
+nama_pool = list(PV5)
+A_val = np.column_stack([PV5[k] for k in nama_pool]); A_test = np.column_stack([PT5[k] for k in nama_pool])
+w_nnls, _ = nnls(A_val, y_val); w_nnls = w_nnls / w_nnls.sum()
+w_rata = np.ones(len(nama_pool)) / len(nama_pool)
+rv_nnls, rv_rata = rmse(y_val, A_val @ w_nnls), rmse(y_val, A_val @ w_rata)
+print('Bobot NNLS :', dict(zip(nama_pool, np.round(w_nnls, 3))), f'| RMSE val = {rv_nnls:.3f}')
+print('Rata-rata  :', dict(zip(nama_pool, np.round(w_rata, 3))), f'| RMSE val = {rv_rata:.3f}')
+W_FINAL, METODE = (w_nnls, 'NNLS') if rv_nnls < rv_rata else (w_rata, 'rata-rata')
+print('Dipakai:', METODE)
+
+# ---- DATA UJI: sekali ----
+P['CNN-GRU (tuned, 5 seed)'] = PT5['CNN-GRU (tuned)']
+P['Deep Ensemble (final)'] = A_test @ W_FINAL
+PV['CNN-GRU (tuned, 5 seed)'] = PV5['CNN-GRU (tuned)']; PV['Deep Ensemble (final)'] = A_val @ W_FINAL
+
+final = []
+for k in ['Persistence', 'GRU', 'LSTM', 'CNN-GRU', 'Ensemble DL', 'CNN-GRU (tuned, 5 seed)', 'Deep Ensemble (final)']:
+    if k in P:
+        r = evaluasi(k, y_test, P[k]); r['RMSE_val'] = rmse(y_val, PV[k]) if k in PV else np.nan; final.append(r)
+final = pd.DataFrame(final).set_index('model')[['RMSE_val', 'MAE', 'RMSE', 'R2']].round(3)
+print('=== Hasil akhir (data uji 2024) ==='); display(final); final.to_csv('hasil_final_deep_ensemble.csv')
+
+uji3 = pd.DataFrame([{'model': k, 'vs': b, **dict(zip(['DM', 'p'], dm_test(y_test, P[k], P[b])))}
+                     for k in ['Deep Ensemble (final)', 'CNN-GRU (tuned, 5 seed)'] for b in ['GRU', 'Persistence']])
+uji3['signifikan (p<0,05)'] = uji3['p'] < 0.05
+display(uji3); uji3.to_csv('uji_dm_final.csv', index=False)
+
+# Grafik final untuk presentasi
+urut = final.sort_values('RMSE')
+warna = ['#2E7D32' if 'Ensemble' in k else ('#9E9E9E' if k == 'Persistence' else '#1565C0') for k in urut.index]
+fig, ax = plt.subplots(1, 2, figsize=(14, 4))
+for a, kolom, lbl in [(ax[0], 'RMSE', 'RMSE (µg/m³) — lebih kecil lebih baik'), (ax[1], 'R2', 'R² — lebih besar lebih baik')]:
+    a.barh(urut.index, urut[kolom], color=warna); a.invert_yaxis(); a.set_xlabel(lbl)
+    for y_, v in enumerate(urut[kolom]): a.text(v, y_, f' {v:.3f}', va='center', fontsize=8)
+    a.set_xlim(0, urut[kolom].max() * 1.15)        # sumbu dimulai dari 0 agar tidak melebih-lebihkan selisih
+ax[0].set_title('RMSE data uji 2024'); ax[1].set_title('R² data uji 2024')
+plt.tight_layout(); plt.savefig('hasil_final_deep_ensemble.png', dpi=200, bbox_inches='tight'); plt.show()
