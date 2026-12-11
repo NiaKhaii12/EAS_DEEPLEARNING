@@ -187,4 +187,83 @@ arah = (np.rad2deg(np.arctan2(-data.u, -data.v)) + 360) % 360
 sektor = pd.cut((arah + 22.5) % 360, bins=np.arange(0, 361, 45), labels=['U', 'TL', 'T', 'TG', 'S', 'BD', 'B', 'BL'])
 print('Rata-rata PM2.5 per arah angin asal:'); print(data.pm25.groupby(sektor).agg(['mean', 'count']).round(1))
 
+def cari_file_so2():
+    kandidat = []
+    for f in os.listdir('.'):
+        if not f.lower().endswith('.txt') or re.search(r'Serpong_PM_', f):
+            continue
+        with open(f, encoding='latin-1') as fh:
+            kepala = fh.read(20000)
+        if 'SO2' in kepala.upper():
+            kandidat.append(f)
+    return sorted(kandidat)
+
+def baca_ames_umum(path):
+    with open(path, encoding='latin-1') as fh:
+        lines = fh.read().splitlines()
+    nlhead = int(lines[0].split()[0])
+    nv = int(lines[9].split()[0])                       # jumlah variabel dependen
+    kode = [float(v) for v in lines[11].split()][:nv]
+    nama_var = lines[12:12 + nv]
+    out = pd.read_csv(path, sep=r'\s+', skiprows=nlhead - 1, header=0, encoding='latin-1')
+    return out, kode, nama_var
+
+FILE_SO2 = cari_file_so2()
+ADA_SO2 = len(FILE_SO2) > 0
+print('File SO2:', FILE_SO2 if ADA_SO2 else 'tidak ada → SO2 dilewati')
+
+if ADA_SO2:
+    so2_list = []
+    for f in FILE_SO2:
+        x, kode_s, nama_s = baca_ames_umum(f)
+        print(f'\n{f}: {len(x)} baris | kolom: {list(x.columns)}')
+        print('Deskripsi variabel di header:'); [print('  ', n) for n in nama_s]
+        cols = list(x.columns)
+        for c, k in zip(cols[1:], kode_s):              # kode missing berurutan setelah kolom RECORD
+            x.loc[pd.to_numeric(x[c], errors='coerce') >= k, c] = np.nan
+        kol_so2 = [c for c in cols if 'SO2' in c.upper()][0]
+        up_ = {c.upper(): c for c in cols}
+        x['waktu_utc'] = pd.to_datetime(dict(year=x[up_['YEAR']], month=x[up_['MONTH']],
+                                             day=x[up_['DAY']], hour=x[up_['HOUR']]), utc=True)
+        so2_list.append(x[['waktu_utc', kol_so2]].rename(columns={kol_so2: 'so2'}))
+    so2_h = (pd.concat(so2_list).drop_duplicates('waktu_utc').set_index('waktu_utc').sort_index())
+    so2_h['so2'] = pd.to_numeric(so2_h['so2'], errors='coerce')
+    print('\nPERIKSA: pastikan baris deskripsi HOUR di atas menyebut UTC. Jika waktu lokal, sesuaikan sebelum lanjut.')
+    print('Rentang SO2:', so2_h.index.min(), '→', so2_h.index.max())
+    print('Nilai negatif:', (so2_h.so2 < 0).sum(), '| missing per jam: %.1f%%' % (100 * so2_h.so2.isna().mean()))
+    so2_3h = so2_h['so2'].resample('3h', label='right', closed='left').mean()
+    data = data.join(so2_3h.rename('so2'), how='left')
+    sub = data.loc[data.index >= df.index.min()]
+    print('Missing SO2 (3 jam) per tahun (%):'); print((100 * sub.so2.isna().groupby(sub.index.year).mean()).round(1))
+    print('Korelasi Spearman PM2.5–SO2:', round(sub[['pm25', 'so2']].corr(method='spearman').iloc[0, 1], 3))
+    fig, ax = plt.subplots(1, 2, figsize=(12, 3.3))
+    sub.so2.resample('D').mean().plot(ax=ax[0], lw=0.8); ax[0].set_title('SO2 rata-rata harian (ppb)')
+    sub.groupby(sub.waktu_wib.dt.hour).so2.mean().plot(marker='o', ax=ax[1]); ax[1].set_title('Pola harian SO2 (WIB)')
+    plt.tight_layout(); plt.show()
+
+def isi_celah_pendek(s, maks=2):
+    m = s.isna(); g = (m != m.shift()).cumsum(); L = m.groupby(g).transform('size')
+    out = s.interpolate(limit=maks, limit_area='inside')
+    out[m & (L > maks)] = np.nan
+    return out
+
+d = data.loc[data.index >= df.index.min()].copy()
+F_PM  = ['pm25', 'obc']
+F_MET = ['T2M', 'RH2M', 'WS10M', 'u', 'v', 'PRECTOTCORR']
+F_CAL = ['jam_sin', 'jam_cos', 'hari_sin', 'hari_cos', 'bln_sin', 'bln_cos']
+F_SO2 = ['so2'] if ADA_SO2 else []
+for c in F_PM + F_MET + F_SO2:
+    d[c] = isi_celah_pendek(d[c])
+w = d['waktu_wib']
+d['jam_sin'], d['jam_cos'] = np.sin(2*np.pi*w.dt.hour/24), np.cos(2*np.pi*w.dt.hour/24)
+d['hari_sin'], d['hari_cos'] = np.sin(2*np.pi*w.dt.dayofweek/7), np.cos(2*np.pi*w.dt.dayofweek/7)
+d['bln_sin'], d['bln_cos'] = np.sin(2*np.pi*w.dt.month/12), np.cos(2*np.pi*w.dt.month/12)
+
+FITUR = F_PM + F_MET + F_CAL + F_SO2          # urutan kolom di tensor input
+kol = lambda nama: [FITUR.index(c) for c in nama]
+print('Fitur:', FITUR)
+print('PM2.5 kosong setelah isi celah pendek: %.1f%%' % (100 * d.pm25.isna().mean()))
+
+
+
 
