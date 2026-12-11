@@ -88,3 +88,17 @@ print('\n10 celah terpanjang:'); display(celah.sort_values('langkah', ascending=
 plt.figure(figsize=(8, 3))
 plt.hist(np.log10(celah['jam']), bins=25)
 plt.xlabel('log10(panjang celah, jam)'); plt.ylabel('frekuensi'); plt.title('Distribusi panjang celah PM2.5'); plt.show()
+
+
+print('PM2.5 > PM10 :', (df.pm25 > df.pm10).sum())
+print('PM2.5 <= 0   :', (df.pm25 <= 0).sum())
+q1, q3 = df.pm25.quantile([.25, .75]); iqr = q3 - q1
+batas = q3 + 1.5 * iqr
+print(f'Batas atas IQR: {batas:.1f} µg/m³ | jumlah di atas batas: {(df.pm25 > batas).sum()} '
+      f'({100 * (df.pm25 > batas).mean():.1f}%)')
+print('Maksimum PM2.5:', df.pm25.max(), 'pada', df.pm25.idxmax())
+
+fig, ax = plt.subplots(1, 2, figsize=(12, 3.5))
+sns.boxplot(x=df.index.year, y=df.pm25, ax=ax[0]); ax[0].set_title('PM2.5 per tahun'); ax[0].set_xlabel('')
+sns.boxplot(x=df.index.month, y=df.pm25, ax=ax[1]); ax[1].set_title('PM2.5 per bulan'); ax[1].set_xlabel('bulan')
+plt.tight_layout(); plt.show()
