@@ -28,6 +28,34 @@ for f in FILES:
     raw_list.append(d_); KODE = k_
     print(f'{f}: {len(d_)} baris, kolom = {list(d_.columns[:8])}')
 raw = pd.concat(raw_list, ignore_index=True)
+
+fig, ax = plt.subplots(figsize=(14, 3.5))
+ax.plot(df.index, df.pm25, lw=0.4, color='grey', label='3 jam')
+ax.plot(df.pm25.resample('D').mean(), lw=1, color='C0', label='rata-rata harian')
+ax.axhline(55.4, color='r', ls='--', lw=0.8, label='55,4 µg/m³')
+ax.set_ylabel('PM2.5 (µg/m³)'); ax.set_title('Deret waktu PM2.5 Serpong (celah = data kosong)'); ax.legend()
+plt.show()
+
+wib = df.copy(); wib['jam_wib'] = wib['waktu_wib'].dt.hour
+wib['hari_ke'] = wib['waktu_wib'].dt.dayofweek; wib['bulan'] = wib['waktu_wib'].dt.month
+fig, ax = plt.subplots(1, 3, figsize=(15, 3.5))
+wib.groupby('jam_wib').pm25.mean().plot(marker='o', ax=ax[0]); ax[0].set_title('Pola harian (WIB)')
+wib.groupby('hari_ke').pm25.mean().plot(marker='o', ax=ax[1]); ax[1].set_title('Pola mingguan (0=Senin)')
+wib.groupby('bulan').pm25.mean().plot(marker='o', ax=ax[2]); ax[2].set_title('Pola bulanan')
+for a in ax: a.set_ylabel('PM2.5 rata-rata')
+plt.tight_layout(); plt.show()
+
+# Korelasi antarpolutan
+print(df[['pm25', 'pm10', 'obc']].corr().round(3))
+
+# Autokorelasi PM2.5 (lag dalam langkah 3 jam)
+lags = range(1, 25)
+acf = [df.pm25.autocorr(l) for l in lags]
+plt.figure(figsize=(9, 3)); plt.bar(lags, acf)
+plt.xlabel('lag (×3 jam)'); plt.ylabel('autokorelasi'); plt.title('ACF PM2.5'); plt.show()
+print({l: round(a, 3) for l, a in zip([1, 2, 4, 8, 16, 24], [acf[i - 1] for i in [1, 2, 4, 8, 16, 24]])})
+
+
 print('\nKode missing di header:', KODE)
 raw.head()
 
