@@ -354,3 +354,53 @@ for nama, (jenis, fit) in SKENARIO.items():
     PV[nama], P[nama] = np.mean(pv_s, 0), np.mean(pt_s, 0)   # rata-rata 3 seed
 
 
+dl = pd.DataFrame(hasil_dl)
+ring = dl.groupby('model')[['MAE', 'RMSE', 'R2']].agg(['mean', 'std']).round(3)
+print(f'Konfigurasi akhir: lookback={LOOKBACK}, fitur={NAMA_SET}, GRU={CFG}, target={TARGET}')
+print('\n=== Per-seed deep learning (mean ± std) ==='); display(ring)
+ringkas = pd.DataFrame([evaluasi(k, y_test, v) for k, v in P.items()]).set_index('model').round(3)
+print('=== Tabel utama (DL = rata-rata prediksi 3 seed) ==='); display(ringkas)
+dl.to_csv('hasil_per_seed.csv', index=False); ringkas.to_csv('hasil_utama.csv')
+
+def dm_test(y, p1, p2):
+    """Diebold-Mariano, koreksi HLN, horizon 1, loss kuadrat. DM<0 → model 1 lebih akurat."""
+    dd = (y - p1)**2 - (y - p2)**2; n = len(dd)
+    dm = dd.mean() / np.sqrt(dd.var(ddof=1) / n) * np.sqrt((n - 1) / n)
+    return round(float(dm), 3), round(float(2 * stats.t.sf(abs(dm), df=n - 1)), 4)
+
+pasangan = [('GRU', 'Persistence'), ('GRU', 'LSTM'), ('GRU', 'GRU tanpa meteorologi')]
+if 'GRU tanpa SO2' in P: pasangan.append(('GRU', 'GRU tanpa SO2'))
+uji = pd.DataFrame([{'model_1': a, 'model_2': b, **dict(zip(['DM', 'p'], dm_test(y_test, P[a], P[b])))}
+                    for a, b in pasangan])
+uji['signifikan (p<0,05)'] = uji['p'] < 0.05
+display(uji); uji.to_csv('uji_diebold_mariano.csv', index=False)
+
+tinggi = y_test > 55.4
+print(f'Kinerja saat PM2.5 > 55,4 µg/m³ ({tinggi.sum()} sampel). R² tidak dilaporkan: rentang subset sempit.')
+lonjak = pd.DataFrame([{'model': k, 'MAE': mean_absolute_error(y_test[tinggi], v[tinggi]),
+                        'RMSE': rmse(y_test[tinggi], v[tinggi]),
+                        'bias': float(np.mean(v[tinggi] - y_test[tinggi]))} for k, v in P.items()]).round(3)
+display(lonjak)   # bias negatif = prediksi terlalu rendah saat lonjakan
+
+fig, ax = plt.subplots(1, len(hist), figsize=(4.5 * len(hist), 3.2))
+for a, (n, h) in zip(np.atleast_1d(ax), hist.items()):
+    a.plot(h.history['loss'], label='train'); a.plot(h.history['val_loss'], label='val'); a.set_title(n); a.legend()
+plt.tight_layout(); plt.show()
+
+def putus_celah(t, v):
+    s = pd.Series(v, index=t); return s.reindex(pd.date_range(t.min(), t.max(), freq='3h', tz='UTC'))
+
+tt = D['t'][i['test']]; n = 112
+plt.figure(figsize=(14, 4))
+plt.plot(putus_celah(tt[:n], y_test[:n]), 'k-', lw=2, label='Aktual')
+for k in ['Persistence', 'GRU', 'LSTM']:
+    plt.plot(putus_celah(tt[:n], P[k][:n]), label=k)
+plt.ylabel('PM2.5 (µg/m³)'); plt.title('Aktual vs prediksi — 14 hari pertama data uji 2024 (celah tidak disambung)')
+plt.legend(); plt.show()
+
+fig, ax = plt.subplots(1, 2, figsize=(10, 4.3))
+for a, k in zip(ax, ['GRU', 'LSTM']):
+    a.scatter(y_test, P[k], s=4, alpha=0.4); mx = y_test.max(); a.plot([0, mx], [0, mx], 'r--')
+    a.set_xlabel('Aktual'); a.set_ylabel('Prediksi'); a.set_title(k)
+plt.tight_layout(); plt.show()
+
