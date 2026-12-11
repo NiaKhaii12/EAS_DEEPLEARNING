@@ -44,3 +44,18 @@ for c, k in kode_map.items():
     df.loc[df[c] >= k, c] = np.nan
     print(f'{c}: {n} nilai kode missing ({k}) → NaN')
 df.info()
+
+df['waktu_utc'] = pd.to_datetime(dict(year=df.tahun, month=df.bulan, day=df.hari, hour=df.jam), utc=True)
+df = df.sort_values('waktu_utc')
+dup = df['waktu_utc'].duplicated().sum()
+print('Duplikat timestamp:', dup)
+df = df.drop_duplicates('waktu_utc', keep='first').set_index('waktu_utc')
+
+print('Jam UTC yang muncul:', sorted(df.index.hour.unique()))
+grid = pd.date_range(df.index.min(), df.index.max(), freq='3h', tz='UTC')
+print('Baris seharusnya:', len(grid), '| baris ada:', len(df), '| timestamp hilang:', len(grid.difference(df.index)))
+df = df.reindex(grid); df.index.name = 'waktu_utc'
+df['waktu_wib'] = df.index.tz_convert('Asia/Jakarta')
+df = df[['waktu_wib', 'pm25', 'pm10', 'obc']]
+print('Rentang:', df.index.min(), '→', df.index.max())
+df.head()
