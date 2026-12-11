@@ -330,6 +330,27 @@ best2 = min([x for x in log_seleksi if x['tahap'] == 'I2'], key=lambda x: x['RMS
 CFG = {k: best2[k] for k in ['unit', 'dropout', 'l2']}; CFG['unit'] = int(CFG['unit'])
 print('\nKonfigurasi terpilih:', CFG)
 
+y_val, y_test = D['y'][i['val']], D['y'][i['test']]
+hasil, P, PV = [], {}, {}
 
+P['Persistence'] = D['last'][i['test']]
+hasil.append(evaluasi('Persistence', y_test, P['Persistence']))
+
+SKENARIO = {'GRU': ('GRU', F_UTAMA),
+            'LSTM': ('LSTM', F_UTAMA),
+            'GRU tanpa meteorologi': ('GRU', [c for c in F_UTAMA if c not in F_MET])}
+if 'so2' in F_UTAMA:
+    SKENARIO['GRU tanpa SO2'] = ('GRU', [c for c in F_UTAMA if c != 'so2'])
+SEEDS = [42, 7, 2024]
+hasil_dl, hist = [], {}
+for nama, (jenis, fit) in SKENARIO.items():
+    pv_s, pt_s = [], []
+    for s in SEEDS:
+        pv, pt, h = latih(D, jenis, kol(fit), s, CFG, TARGET)
+        r = evaluasi(nama, y_test, pt); r['seed'] = s; hasil_dl.append(r)
+        pv_s.append(pv); pt_s.append(pt)
+        if s == SEEDS[0]: hist[nama] = h
+        print(f"{nama:22s} seed={s:<5d} MAE={r['MAE']:.2f} RMSE={r['RMSE']:.2f} R2={r['R2']:.3f}")
+    PV[nama], P[nama] = np.mean(pv_s, 0), np.mean(pt_s, 0)   # rata-rata 3 seed
 
 
