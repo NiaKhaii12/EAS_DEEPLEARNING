@@ -264,6 +264,72 @@ kol = lambda nama: [FITUR.index(c) for c in nama]
 print('Fitur:', FITUR)
 print('PM2.5 kosong setelah isi celah pendek: %.1f%%' % (100 * d.pm25.isna().mean()))
 
+import tensorflow as tf
+from tensorflow import keras
+from tensorflow.keras import layers, regularizers
+from itertools import product
+
+def set_seed(s):
+    os.environ['PYTHONHASHSEED'] = str(s); random.seed(s); np.random.seed(s); tf.random.set_seed(s)
+
+CFG_AWAL = dict(unit=64, dropout=0.2, l2=0.0)
+
+def bangun(jenis, lookback, n_fitur, unit, dropout, l2):
+    rnn = layers.GRU if jenis == 'GRU' else layers.LSTM
+    reg = regularizers.l2(l2) if l2 else None
+    m = keras.Sequential([layers.Input(shape=(lookback, n_fitur)),
+                          rnn(unit, kernel_regularizer=reg),
+                          layers.Dropout(dropout), layers.Dense(1)])
+    m.compile(optimizer=keras.optimizers.Adam(1e-3), loss=keras.losses.Huber())
+    return m
+
+def latih(D, jenis, kolom, seed, cfg, target='level'):
+    set_seed(seed); i = D['idx']
+    if target == 'delta':
+        yt = D['sd'].transform((D['y'] - D['last']).reshape(-1, 1)).ravel()
+        inv = lambda p, k: D['sd'].inverse_transform(p).ravel() + D['last'][i[k]]
+    else:
+        yt = D['sy'].transform(D['y'].reshape(-1, 1)).ravel()
+        inv = lambda p, k: D['sy'].inverse_transform(p).ravel()
+    m = bangun(jenis, D['lookback'], len(kolom), **cfg)
+    es = keras.callbacks.EarlyStopping(monitor='val_loss', patience=10, restore_best_weights=True)
+    h = m.fit(D['X'][i['train']][:, :, kolom], yt[i['train']],
+              validation_data=(D['X'][i['val']][:, :, kolom], yt[i['val']]),
+              epochs=150, batch_size=64, callbacks=[es], verbose=0)
+    pv = inv(m.predict(D['X'][i['val']][:, :, kolom], verbose=0), 'val')
+    pt = inv(m.predict(D['X'][i['test']][:, :, kolom], verbose=0), 'test')
+    return pv, pt, h
+
+log_seleksi = []
+
+# I1 — lookback × pemakaian SO2
+DATA = {lb: siapkan(lb) for lb in [8, 16]}
+set_fitur = {'tanpa SO2': F_PM + F_MET + F_CAL}
+if ADA_SO2: set_fitur['dengan SO2'] = FITUR
+for lb, nama_set in product(DATA, set_fitur):
+    D_ = DATA[lb]
+    pv, _, _ = latih(D_, 'GRU', kol(set_fitur[nama_set]), 42, CFG_AWAL)
+    r = rmse(D_['y'][D_['idx']['val']], pv)
+    log_seleksi.append({'tahap': 'I1', 'lookback': lb, 'fitur': nama_set, 'RMSE_val': r})
+    print(f'lookback={lb:2d} | {nama_set:10s} | RMSE val = {r:.3f}')
+best1 = min([x for x in log_seleksi if x['tahap'] == 'I1'], key=lambda x: x['RMSE_val'])
+LOOKBACK, NAMA_SET = best1['lookback'], best1['fitur']
+F_UTAMA = set_fitur[NAMA_SET]
+D = DATA[LOOKBACK]; i = D['idx']
+print(f'\nTerpilih: lookback={LOOKBACK}, {NAMA_SET}')
+for k in ['train', 'val', 'test']: print(f'{k:5s}: {i[k].sum():6d} sampel')
+
+# I2 — regularisasi GRU (8 konfigurasi)
+for unit, dr, l2 in product([32, 64], [0.2, 0.4], [0.0, 1e-4]):
+    cfg = dict(unit=unit, dropout=dr, l2=l2)
+    pv, _, h = latih(D, 'GRU', kol(F_UTAMA), 42, cfg)
+    r = rmse(D['y'][i['val']], pv)
+    log_seleksi.append({'tahap': 'I2', **cfg, 'RMSE_val': r, 'epoch': len(h.history['loss'])})
+    print(cfg, f'RMSE val = {r:.3f}', '| epoch', len(h.history['loss']))
+best2 = min([x for x in log_seleksi if x['tahap'] == 'I2'], key=lambda x: x['RMSE_val'])
+CFG = {k: best2[k] for k in ['unit', 'dropout', 'l2']}; CFG['unit'] = int(CFG['unit'])
+print('\nKonfigurasi terpilih:', CFG)
+
 
 
 
